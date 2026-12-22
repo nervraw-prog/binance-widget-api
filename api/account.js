@@ -27,7 +27,7 @@ export default async function handler(req, res) {
       return await resp.json();
     }
 
-    // Начало текущих суток по Москве (UTC+3)
+    // Начало суток по Москве (UTC+3)
     const MSK_OFFSET = 3 * 60 * 60 * 1000;
     const nowMSK = new Date(Date.now() + MSK_OFFSET);
     const startOfDayMSK = Date.UTC(
@@ -36,26 +36,39 @@ export default async function handler(req, res) {
       nowMSK.getUTCDate()
     ) - MSK_OFFSET;
 
-    // 1. Текущий аккаунт
-    const account = await signedGet("/fapi/v2/account");
+    // 1. Аккаунт + Position Risk (там лежат markPrice и liquidationPrice)
+    const [account, risk] = await Promise.all([
+      signedGet("/fapi/v2/account"),
+      signedGet("/fapi/v2/positionRisk").catch(() => null)
+    ]);
+
     if (account && account.code && account.msg) {
       return res.status(account.code === -2015 ? 403 : 400).json(account);
     }
 
-    // 2. Все изменения баланса с 00:00 МСК (реализованный PnL, комиссии, фандинг)
+    // Прикрепляем markPrice и liquidationPrice к каждой позиции
+    if (Array.isArray(account.positions) && Array.isArray(risk)) {
+      for (const p of account.positions) {
+        let r = risk.find(x => x.symbol === p.symbol && x.positionSide === p.positionSide);
+        if (!r) r = risk.find(x => x.symbol === p.symbol);
+        p.markPrice = r ? parseFloat(r.markPrice || 0) : 0;
+        p.liquidationPrice = r ? parseFloat(r.liquidationPrice || 0) : 0;
+      }
+    }
+
+    // 2. Дневной PnL с 00:00 МСК (реализованный PnL, комиссии, фандинг; без TRANSFER)
     let netIncome = 0;
     try {
       const income = await signedGet("/fapi/v1/income", `startTime=${startOfDayMSK}&limit=1000`);
       if (Array.isArray(income)) {
         for (const item of income) {
-          if (item.incomeType === "TRANSFER") continue; // ввод/вывод не считаем
+          if (item.incomeType === "TRANSFER") continue;
           netIncome += parseFloat(item.income || 0);
         }
       }
     } catch (e) {}
 
     account.dailyPnl = netIncome;
-
     res.status(200).json(account);
   } catch (err) {
     res.status(500).json({ error: "Ошибка", message: err?.message || String(err) });
