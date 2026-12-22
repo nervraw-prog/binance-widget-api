@@ -42,29 +42,40 @@ export default async function handler(req, res) {
     const now = new Date();
     const startOfDay = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
 
-    // 1. Текущий аккаунт (walletBalance и позиции)
+    // 1. Текущий аккаунт
     const account = await signedGet("/fapi/v2/account");
     if (account && account.code && account.msg) {
       return res.status(account.code === -2015 ? 403 : 400).json(account);
     }
 
-    // 2. Снимок аккаунта на начало дня (баланс кошелька)
-    // endTime = начало дня + 1 мс, чтобы получить снимок за вчера/начало сегодня
+    // 2. Снимок аккаунта на начало дня (ищем вчерашний снимок)
     let startWalletBalance = null;
     try {
-      const snapshot = await signedGetSapi("/sapi/v1/accountSnapshot", `type=FUTURES&limit=1&endTime=${startOfDay + 1}`);
+      // Запрашиваем снимки за последние 2 дня
+      const snapshot = await signedGetSapi(
+        "/sapi/v1/accountSnapshot",
+        `type=FUTURES&limit=2&startTime=${startOfDay - 86400000}&endTime=${startOfDay}`
+      );
       if (snapshot && snapshot.snapshotVos && snapshot.snapshotVos.length > 0) {
-        const data = snapshot.snapshotVos[0].data;
-        // В снимке FUTURES поле walletBalance может лежать в assets или напрямую
-        if (data.assets && Array.isArray(data.assets)) {
-          const usdtAsset = data.assets.find(a => a.asset === "USDT");
-          if (usdtAsset) startWalletBalance = parseFloat(usdtAsset.walletBalance || usdtAsset.balance || 0);
-        } else if (data.walletBalance !== undefined) {
-          startWalletBalance = parseFloat(data.walletBalance);
+        // Берём снимок, который ближе всего к 00:00 UTC
+        let best = null;
+        let bestDiff = Infinity;
+        for (const item of snapshot.snapshotVos) {
+          const diff = Math.abs(item.updateTime - startOfDay);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            best = item;
+          }
+        }
+        if (best && best.data && best.data.assets) {
+          const usdtAsset = best.data.assets.find(a => a.asset === "USDT");
+          if (usdtAsset) {
+            startWalletBalance = parseFloat(usdtAsset.walletBalance || 0);
+          }
         }
       }
     } catch (e) {
-      // Если снимок недоступен — работаем без него
+      // Если снимок недоступен — используем резервный расчёт
     }
 
     // 3. Чистый ввод средств за сегодня (TRANSFER)
@@ -78,22 +89,28 @@ export default async function handler(req, res) {
       }
     } catch (e) {}
 
-    // 4. Расчет дневного PnL по формуле Binance
+    // 4. Расчёт дневного PnL
     const currentWallet = parseFloat(account.totalWalletBalance || 0);
     let dailyPnl = 0;
+
     if (startWalletBalance !== null) {
+      // Формула Binance: Ending Wallet Balance - Beginning Wallet Balance - Net Inflow
       dailyPnl = currentWallet - startWalletBalance - netInflow;
     } else {
-      // Fallback: если снимок недоступен, используем старую логику (менее точную)
-      const income = await signedGet("/fapi/v1/income", `startTime=${startOfDay}&limit=1000`);
-      let netIncome = 0;
-      if (Array.isArray(income)) {
-        for (const item of income) {
-          if (item.incomeType === "TRANSFER") continue;
-          netIncome += parseFloat(item.income || 0);
+      // Резервный вариант: сумма реализованного PnL, комиссий и фандинга за сегодня
+      try {
+        const income = await signedGet("/fapi/v1/income", `startTime=${startOfDay}&limit=1000`);
+        let netIncome = 0;
+        if (Array.isArray(income)) {
+          for (const item of income) {
+            if (item.incomeType === "TRANSFER") continue;
+            netIncome += parseFloat(item.income || 0);
+          }
         }
+        dailyPnl = netIncome;
+      } catch (e) {
+        dailyPnl = 0;
       }
-      dailyPnl = netIncome + parseFloat(account.totalUnrealizedProfit || 0);
     }
 
     account.dailyPnl = dailyPnl;
