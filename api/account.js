@@ -35,7 +35,7 @@ export default async function handler(req, res) {
       nowMSK.getUTCDate()
     ) - MSK_OFFSET;
 
-    const TOTAL_START_MSK = Date.parse("2026-12-16T19:00:00+03:00");
+    const TOTAL_START_MSK = Date.parse("2026-12-16T17:00:00+03:00");
 
     const [account, risk] = await Promise.all([
       signedGet("/fapi/v2/account"),
