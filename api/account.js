@@ -27,7 +27,7 @@ export default async function handler(req, res) {
       return await resp.json();
     }
 
-    // Начало суток по Москве (UTC+3)
+    // 00:00 по Москве (UTC+3) для дневного PnL
     const MSK_OFFSET = 3 * 60 * 60 * 1000;
     const nowMSK = new Date(Date.now() + MSK_OFFSET);
     const startOfDayMSK = Date.UTC(
@@ -36,7 +36,10 @@ export default async function handler(req, res) {
       nowMSK.getUTCDate()
     ) - MSK_OFFSET;
 
-    // 1. Аккаунт + Position Risk (там лежат markPrice и liquidationPrice)
+    // 16 декабря 19:00 по Москве для общего PnL
+    const TOTAL_START_MSK = Date.parse("2026-12-16T19:00:00+03:00");
+
+    // 1. Аккаунт + Position Risk
     const [account, risk] = await Promise.all([
       signedGet("/fapi/v2/account"),
       signedGet("/fapi/v2/positionRisk").catch(() => null)
@@ -46,7 +49,7 @@ export default async function handler(req, res) {
       return res.status(account.code === -2015 ? 403 : 400).json(account);
     }
 
-    // Прикрепляем markPrice и liquidationPrice к каждой позиции
+    // Добавляем markPrice и liquidationPrice к позициям
     if (Array.isArray(account.positions) && Array.isArray(risk)) {
       for (const p of account.positions) {
         let r = risk.find(x => x.symbol === p.symbol && x.positionSide === p.positionSide);
@@ -56,19 +59,53 @@ export default async function handler(req, res) {
       }
     }
 
-    // 2. Дневной PnL с 00:00 МСК (реализованный PnL, комиссии, фандинг; без TRANSFER)
-    let netIncome = 0;
+    // 2. Дневной PnL с 00:00 МСК
+    let netIncomeDay = 0;
     try {
       const income = await signedGet("/fapi/v1/income", `startTime=${startOfDayMSK}&limit=1000`);
       if (Array.isArray(income)) {
         for (const item of income) {
           if (item.incomeType === "TRANSFER") continue;
-          netIncome += parseFloat(item.income || 0);
+          netIncomeDay += parseFloat(item.income || 0);
         }
       }
     } catch (e) {}
 
-    account.dailyPnl = netIncome;
+    // 3. Общий PnL с 16 декабря 19:00 МСК (с пагинацией)
+    let totalIncomeSince = 0;
+    try {
+      for (let page = 1; page <= 5; page++) {
+        const inc = await signedGet(
+          "/fapi/v1/income",
+          `startTime=${TOTAL_START_MSK}&limit=1000&page=${page}`
+        );
+        if (!Array.isArray(inc) || inc.length === 0) break;
+        for (const item of inc) {
+          if (item.incomeType === "TRANSFER") continue;
+          totalIncomeSince += parseFloat(item.income || 0);
+        }
+        if (inc.length < 1000) break;
+      }
+    } catch (e) {
+      // Запасной вариант без page, если Binance не принимает page
+      try {
+        const inc = await signedGet("/fapi/v1/income", `startTime=${TOTAL_START_MSK}&limit=1000`);
+        if (Array.isArray(inc)) {
+          for (const item of inc) {
+            if (item.incomeType === "TRANSFER") continue;
+            totalIncomeSince += parseFloat(item.income || 0);
+          }
+        }
+      } catch (e2) {}
+    }
+
+    const unrealizedNow = parseFloat(account.totalUnrealizedProfit || 0);
+
+    account.dailyPnl = netIncomeDay;
+    account.realizedSince = totalIncomeSince;
+    account.totalPnlSince = totalIncomeSince + unrealizedNow;
+    account.sinceStart = "2026-12-16T19:00:00+03:00";
+
     res.status(200).json(account);
   } catch (err) {
     res.status(500).json({ error: "Ошибка", message: err?.message || String(err) });
