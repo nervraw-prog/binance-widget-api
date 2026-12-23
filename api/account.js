@@ -106,7 +106,7 @@ export default async function handler(req, res) {
     account.realizedSince = totalIncomeSince;
     account.totalPnlSince = totalPnlSince;
     account.totalPnlPct = totalPnlPct;
-    account.sinceStart = "2026-12-16T19:00:00+03:00";
+    account.sinceStart = "2026-12-16T17:00:00+03:00";
 
     res.status(200).json(account);
   } catch (err) {
