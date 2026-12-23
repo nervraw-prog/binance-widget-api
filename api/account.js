@@ -35,7 +35,7 @@ export default async function handler(req, res) {
       nowMSK.getUTCDate()
     ) - MSK_OFFSET;
 
-    const TOTAL_START_MSK = Date.parse("2026-12-16T17:00:00+03:00");
+    const TOTAL_START_MSK = Date.parse("2026-12-16T13:00:00+03:00");
 
     const [account, risk] = await Promise.all([
       signedGet("/fapi/v2/account"),
@@ -67,7 +67,7 @@ export default async function handler(req, res) {
       }
     } catch (e) {}
 
-    // Общий PnL с 16 декабря 19:00 МСК
+    // Общий PnL с 16 декабря 13:00 МСК
     let totalIncomeSince = 0;
     try {
       for (let page = 1; page <= 5; page++) {
